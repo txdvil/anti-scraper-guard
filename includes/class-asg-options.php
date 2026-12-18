@@ -36,11 +36,10 @@ class ASG_Options {
 			// Bot AI.
 			'ai_robots'                => 0,
 			'ai_block_ua'              => 0,
-			'ai_list'                  => implode( "\n", array(
-				'GPTBot', 'ChatGPT-User', 'OAI-SearchBot', 'CCBot', 'ClaudeBot', 'anthropic-ai',
-				'Google-Extended', 'Applebot-Extended', 'Bytespider', 'PerplexityBot', 'Amazonbot',
-				'meta-externalagent', 'cohere-ai', 'Diffbot', 'omgili', 'ImagesiftBot',
-			) ),
+			// Hanya bot TRAINING (mengambil konten untuk melatih model). Bot search AI ada di ai_search_list.
+			'ai_list'                  => implode( "\n", self::default_ai_training() ),
+			'ai_search_list'           => implode( "\n", self::default_ai_search() ),
+			'ai_track'                 => 1,
 
 			// Rate limit.
 			'rate_limit'               => 0,
@@ -73,6 +72,61 @@ class ASG_Options {
 			// Log.
 			'log_enabled'              => 1,
 		);
+	}
+
+	/** Bot AI yang mengambil konten untuk training model. Aman diblokir. */
+	public static function default_ai_training() {
+		return array(
+			'GPTBot', 'ClaudeBot', 'anthropic-ai', 'CCBot', 'Google-Extended', 'Applebot-Extended',
+			'Bytespider', 'meta-externalagent', 'cohere-ai', 'cohere-training-data-crawler', 'Diffbot',
+			'omgili', 'ImagesiftBot', 'Amazonbot', 'Timpibot',
+		);
+	}
+
+	/**
+	 * Bot AI untuk search / jawaban (yang membuat situs dikutip sebagai sumber).
+	 * Tidak pernah diblokir oleh opsi "Blokir bot AI".
+	 */
+	public static function default_ai_search() {
+		return array(
+			'OAI-SearchBot', 'ChatGPT-User', 'Claude-SearchBot', 'Claude-User', 'PerplexityBot',
+			'Perplexity-User', 'DuckAssistBot', 'MistralAI-User',
+		);
+	}
+
+	/**
+	 * Migrasi 1.0 -> 1.1: daftar ai_list lama mencampur bot training dan bot search.
+	 * Keluarkan bot search dari daftar blokir supaya situs tetap bisa dikutip AI.
+	 */
+	public static function maybe_upgrade() {
+		if ( version_compare( (string) get_option( 'asg_db_ver', '1.0.0' ), '1.1.0', '>=' ) ) {
+			return;
+		}
+		$saved = get_option( self::KEY );
+		if ( is_array( $saved ) ) {
+			$search = array_map( 'strtolower', self::default_ai_search() );
+			if ( isset( $saved['ai_list'] ) ) {
+				$lines = array_filter( array_map( 'trim', preg_split( '/\r\n|\r|\n/', (string) $saved['ai_list'] ) ) );
+				$lines = array_values( array_filter( $lines, function ( $b ) use ( $search ) {
+					return ! in_array( strtolower( $b ), $search, true );
+				} ) );
+				foreach ( self::default_ai_training() as $b ) {
+					if ( ! in_array( strtolower( $b ), array_map( 'strtolower', $lines ), true ) ) {
+						$lines[] = $b;
+					}
+				}
+				$saved['ai_list'] = implode( "\n", $lines );
+			}
+			if ( ! isset( $saved['ai_search_list'] ) ) {
+				$saved['ai_search_list'] = implode( "\n", self::default_ai_search() );
+			}
+			if ( ! isset( $saved['ai_track'] ) ) {
+				$saved['ai_track'] = 1;
+			}
+			update_option( self::KEY, $saved );
+			self::flush();
+		}
+		update_option( 'asg_db_ver', '1.1.0', true );
 	}
 
 	public static function all() {

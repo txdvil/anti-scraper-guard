@@ -33,7 +33,7 @@ class ASG_Bots {
 		return filter_var( $ip, FILTER_VALIDATE_IP ) ? $ip : '0.0.0.0';
 	}
 
-	private static function match_any( $ua, array $needles ) {
+	public static function match_any( $ua, array $needles ) {
 		foreach ( $needles as $needle ) {
 			if ( '' !== $needle && false !== stripos( $ua, $needle ) ) {
 				return $needle;
@@ -87,7 +87,9 @@ class ASG_Bots {
 				}
 			}
 
-			if ( ASG_Options::get( 'ai_block_ua' ) ) {
+			// Bot search AI (OAI-SearchBot, Claude-SearchBot, PerplexityBot, dll.) tidak diblokir
+			// supaya artikel tetap bisa dikutip sebagai sumber di ChatGPT, Claude, Perplexity.
+			if ( ASG_Options::get( 'ai_block_ua' ) && ! self::match_any( $ua, ASG_Options::lines( 'ai_search_list' ) ) ) {
 				$hit = self::match_any( $ua, ASG_Options::lines( 'ai_list' ) );
 				if ( $hit ) {
 					self::block( 'Bot AI (' . $hit . ')', $ip, $ua );
@@ -187,7 +189,7 @@ class ASG_Bots {
 		if ( ! $public ) {
 			return $output;
 		}
-		$add = "\n# Anti Scraper Guard: bot AI\n";
+		$add = "\n# Anti Scraper Guard: bot AI training (bot search AI tetap diizinkan)\n";
 		foreach ( ASG_Options::lines( 'ai_list' ) as $bot ) {
 			$add .= "User-agent: {$bot}\nDisallow: /\n\n";
 		}

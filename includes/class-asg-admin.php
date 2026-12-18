@@ -8,7 +8,7 @@ class ASG_Admin {
 	private static $checkboxes = array(
 		'feed_excerpt', 'feed_footer', 'feed_disable', 'rest_block', 'rest_hide_links', 'bot_block',
 		'bot_block_empty_ua', 'fake_se_block', 'ai_robots', 'ai_block_ua', 'rate_limit', 'trust_cf',
-		'copy_source', 'no_rightclick', 'no_select', 'content_attribution', 'indexnow', 'watermark', 'log_enabled',
+		'copy_source', 'no_rightclick', 'no_select', 'content_attribution', 'indexnow', 'watermark', 'log_enabled', 'ai_track',
 	);
 
 	private static $ints = array(
@@ -22,12 +22,14 @@ class ASG_Admin {
 	);
 
 	private static $texts     = array( 'feed_footer_text', 'copy_text', 'content_attribution_text', 'watermark_text' );
-	private static $textareas = array( 'rest_whitelist', 'bot_ua_list', 'bot_ua_whitelist', 'ai_list' );
+	private static $textareas = array( 'rest_whitelist', 'bot_ua_list', 'bot_ua_whitelist', 'ai_list', 'ai_search_list' );
 
 	public static function init() {
 		add_action( 'admin_menu', array( __CLASS__, 'menu' ) );
 		add_action( 'admin_init', array( __CLASS__, 'register' ) );
 		add_action( 'admin_post_asg_clear_log', array( __CLASS__, 'clear_log' ) );
+		add_action( 'admin_post_asg_clear_ailog', array( __CLASS__, 'clear_ailog' ) );
+		add_action( 'admin_post_asg_ai_test', array( __CLASS__, 'ai_test' ) );
 		add_filter( 'plugin_action_links_' . plugin_basename( ASG_FILE ), array( __CLASS__, 'links' ) );
 	}
 
@@ -83,6 +85,30 @@ class ASG_Admin {
 		check_admin_referer( 'asg_clear_log' );
 		ASG_Log::clear();
 		wp_safe_redirect( admin_url( 'options-general.php?page=' . self::SLUG . '&log=cleared#asg-log' ) );
+		exit;
+	}
+
+	public static function clear_ailog() {
+		if ( ! current_user_can( 'manage_options' ) ) {
+			wp_die( 'Tidak diizinkan.' );
+		}
+		check_admin_referer( 'asg_clear_ailog' );
+		ASG_AiLog::clear();
+		wp_safe_redirect( admin_url( 'options-general.php?page=' . self::SLUG . '#asg-ai' ) );
+		exit;
+	}
+
+	public static function ai_test() {
+		if ( ! current_user_can( 'manage_options' ) ) {
+			wp_die( 'Tidak diizinkan.' );
+		}
+		check_admin_referer( 'asg_ai_test' );
+		set_transient( 'asg_ai_test_result', array(
+			't'      => time(),
+			'rows'   => ASG_AiLog::access_test(),
+			'robots' => ASG_AiLog::robots_check(),
+		), HOUR_IN_SECONDS );
+		wp_safe_redirect( admin_url( 'options-general.php?page=' . self::SLUG . '#asg-ai' ) );
 		exit;
 	}
 
@@ -215,16 +241,23 @@ class ASG_Admin {
 				</table>
 
 				<h2 class="title">4. Bot AI</h2>
+				<p>Bot AI ada dua jenis. <strong>Bot training</strong> mengambil artikel untuk melatih model dan tidak mengirim pengunjung. <strong>Bot search</strong> membaca artikel saat orang bertanya di ChatGPT, Claude, Perplexity, dan menampilkan situs Anda sebagai sumber yang bisa diklik. Plugin ini hanya memblokir bot training. Bot search selalu diizinkan.</p>
 				<table class="form-table" role="presentation">
 					<?php
 					self::row( 'robots.txt', function () {
-						self::checkbox( 'ai_robots', 'Tambahkan larangan bot AI ke robots.txt', 'Hanya berlaku kalau tidak ada file <code>robots.txt</code> fisik di folder WordPress. Bot AI yang patuh akan berhenti.' );
+						self::checkbox( 'ai_robots', 'Tambahkan larangan bot AI training ke robots.txt', 'Hanya berlaku kalau tidak ada file <code>robots.txt</code> fisik di folder WordPress. Bot search AI tidak ikut dilarang.' );
 					} );
 					self::row( 'Blokir paksa', function () {
-						self::checkbox( 'ai_block_ua', 'Blokir bot AI di bawah ini (403)', 'Konsekuensi: situs bisa jarang muncul sebagai sumber di ChatGPT, Perplexity, dll.' );
+						self::checkbox( 'ai_block_ua', 'Blokir bot AI training di bawah ini (403)', 'Tidak memengaruhi kemunculan situs di ChatGPT Search, Claude, atau Perplexity, karena bot search ada di daftar terpisah.' );
 					} );
-					self::row( 'Daftar bot AI', function () {
-						self::textarea( 'ai_list', '' );
+					self::row( 'Bot AI training (diblokir)', function () {
+						self::textarea( 'ai_list', 'Satu per baris. Jangan masukkan OAI-SearchBot, ChatGPT-User, Claude-SearchBot, Claude-User, atau PerplexityBot ke sini.' );
+					} );
+					self::row( 'Bot search AI (selalu diizinkan)', function () {
+						self::textarea( 'ai_search_list', 'Bot ini tidak pernah diblokir oleh opsi bot AI. Kalau user-agent cocok dengan kedua daftar, daftar ini yang menang.', 5 );
+					} );
+					self::row( 'Catat kunjungan', function () {
+						self::checkbox( 'ai_track', 'Catat kunjungan bot AI yang berhasil masuk (30 hari)', 'Hanya request yang melewati PHP. Halaman yang dilayani dari cache tidak tercatat, jadi angka sebenarnya bisa lebih besar.' );
 					} );
 					?>
 				</table>
@@ -326,6 +359,8 @@ class ASG_Admin {
 			</form>
 
 			<hr>
+			<?php self::render_ai(); ?>
+			<hr>
 			<?php self::render_snippets(); ?>
 			<hr>
 			<?php self::render_log(); ?>
@@ -380,7 +415,98 @@ class ASG_Admin {
 		<h3>Cloudflare: tantang trafik dari data center</h3>
 		<p class="description">Action: <strong>Managed Challenge</strong>. Scraper umumnya berjalan dari AWS, Google Cloud, Azure, Hetzner, OVH, DigitalOcean, Linode, Vultr, Contabo, Alibaba, Tencent. Bot terverifikasi (Googlebot, Bingbot) dikecualikan. Pengguna VPN sesekali akan melihat tantangan.</p>
 		<textarea class="large-text code" rows="3" readonly onclick="this.select()"><?php echo esc_textarea( $cf_asn ); ?></textarea>
-		<p class="description">Aktifkan juga: Security &gt; Bots &gt; <strong>Bot Fight Mode</strong>, dan (opsional) <strong>Block AI bots</strong>.</p>
+		<p class="description">Aktifkan juga: Security &gt; Bots &gt; <strong>Bot Fight Mode</strong>. <strong>Jangan</strong> nyalakan "Block AI bots" secara menyeluruh, karena ikut memblokir bot search AI. Kalau ingin memblokir bot training di Cloudflare, pakai AI Crawl Control dan blokir per crawler (GPTBot, ClaudeBot, CCBot, dll.), biarkan OAI-SearchBot, ChatGPT-User, Claude-SearchBot, Claude-User, dan PerplexityBot tetap Allow. Setelah mengubah aturan Cloudflare, jalankan "Tes akses bot search AI" di atas.</p>
+		<?php
+	}
+
+	private static function render_ai() {
+		list( $totals, $types ) = ASG_AiLog::totals( 30 );
+		list( $week ) = ASG_AiLog::totals( 7 );
+		$data   = ASG_AiLog::all();
+		$test   = get_transient( 'asg_ai_test_result' );
+		$search = array_filter( $types, function ( $t ) {
+			return 'search' === $t;
+		} );
+		?>
+		<h2 id="asg-ai">Bot AI: Kunjungan &amp; Tes Akses</h2>
+		<p>Supaya artikel bisa dikutip di ChatGPT Search, Claude, dan Perplexity, bot search AI harus bisa membuka halaman Anda. Bagian ini menunjukkan apakah bot itu benar-benar datang dan tidak terblokir.</p>
+
+		<h3>Tes akses bot search AI</h3>
+		<p class="description">Server ini akan membuka beranda, artikel terbaru, dan robots.txt dengan user-agent bot search AI, melewati Cloudflare, Nginx, dan .htaccess. Kode <strong>200</strong> berarti aman. 403/429/503 berarti ada aturan yang memblokir. Catatan: tes berjalan dari IP server sendiri, jadi aturan Cloudflare berbasis ASN/data center bisa memberi hasil "tantangan" yang tidak dialami bot asli.</p>
+		<form method="post" action="<?php echo esc_url( admin_url( 'admin-post.php' ) ); ?>">
+			<input type="hidden" name="action" value="asg_ai_test">
+			<?php wp_nonce_field( 'asg_ai_test' ); ?>
+			<?php submit_button( 'Tes akses bot search AI', 'secondary', 'submit', false ); ?>
+		</form>
+		<?php if ( is_array( $test ) ) : ?>
+			<p><em>Hasil tes <?php echo esc_html( wp_date( 'Y-m-d H:i', (int) $test['t'] ) ); ?>:</em></p>
+			<?php if ( ! empty( $test['robots'] ) ) : ?>
+				<div class="notice notice-error inline"><p><strong>Masalah di robots.txt:</strong> <?php echo esc_html( implode( ', ', $test['robots'] ) ); ?></p></div>
+			<?php else : ?>
+				<div class="notice notice-success inline"><p>robots.txt tidak melarang bot search AI dan baris sitemap valid.</p></div>
+			<?php endif; ?>
+			<table class="widefat striped" style="max-width:900px">
+				<thead><tr><th>Bot</th><th>URL</th><th>HTTP</th><th>Catatan</th></tr></thead>
+				<tbody>
+				<?php foreach ( $test['rows'] as $r ) : ?>
+					<?php $ok = 200 === (int) $r['code'] && '' === $r['note']; ?>
+					<tr>
+						<td><?php echo esc_html( $r['ua'] ); ?></td>
+						<td style="word-break:break-all"><small><?php echo esc_html( $r['url'] ); ?></small></td>
+						<td><strong style="color:<?php echo $ok ? '#00a32a' : '#b32d2e'; ?>"><?php echo (int) $r['code'] ? (int) $r['code'] : 'gagal'; ?></strong></td>
+						<td><?php echo esc_html( $r['note'] ); ?></td>
+					</tr>
+				<?php endforeach; ?>
+				</tbody>
+			</table>
+		<?php endif; ?>
+
+		<h3>Kunjungan bot AI (berhasil masuk)</h3>
+		<?php if ( ! ASG_Options::get( 'ai_track' ) ) : ?>
+			<p>Pencatatan mati. Nyalakan "Catat kunjungan" di bagian 4.</p>
+		<?php elseif ( empty( $totals ) ) : ?>
+			<p>Belum ada kunjungan bot AI yang tercatat. Wajar kalau plugin baru diperbarui, cek lagi beberapa hari ke depan.</p>
+		<?php else : ?>
+			<?php if ( empty( $search ) ) : ?>
+				<div class="notice notice-warning inline"><p>Belum ada bot <strong>search</strong> AI yang tercatat masuk. Jalankan tes akses di atas.</p></div>
+			<?php endif; ?>
+			<table class="widefat striped" style="max-width:600px">
+				<thead><tr><th>Bot</th><th>Jenis</th><th>7 hari</th><th>30 hari</th></tr></thead>
+				<tbody>
+				<?php foreach ( $totals as $bot => $n ) : ?>
+					<tr>
+						<td><?php echo esc_html( $bot ); ?></td>
+						<td><?php echo 'search' === ( isset( $types[ $bot ] ) ? $types[ $bot ] : '' ) ? '<span style="color:#00a32a">Search (dikutip)</span>' : 'Training'; ?></td>
+						<td><?php echo (int) ( isset( $week[ $bot ] ) ? $week[ $bot ] : 0 ); ?></td>
+						<td><?php echo (int) $n; ?></td>
+					</tr>
+				<?php endforeach; ?>
+				</tbody>
+			</table>
+
+			<?php if ( ! empty( $data['recent'] ) ) : ?>
+				<details style="margin-top:10px"><summary>Kunjungan terakhir (<?php echo count( $data['recent'] ); ?>)</summary>
+					<table class="widefat striped">
+						<thead><tr><th>Waktu</th><th>Bot</th><th>IP</th><th>URL</th></tr></thead>
+						<tbody>
+						<?php foreach ( $data['recent'] as $e ) : ?>
+							<tr>
+								<td><?php echo esc_html( wp_date( 'Y-m-d H:i', (int) $e['t'] ) ); ?></td>
+								<td><?php echo esc_html( $e['b'] ); ?></td>
+								<td><code><?php echo esc_html( $e['ip'] ); ?></code></td>
+								<td style="word-break:break-all"><?php echo esc_html( $e['u'] ); ?></td>
+							</tr>
+						<?php endforeach; ?>
+						</tbody>
+					</table>
+				</details>
+			<?php endif; ?>
+			<form method="post" action="<?php echo esc_url( admin_url( 'admin-post.php' ) ); ?>" style="margin-top:10px">
+				<input type="hidden" name="action" value="asg_clear_ailog">
+				<?php wp_nonce_field( 'asg_clear_ailog' ); ?>
+				<?php submit_button( 'Kosongkan data kunjungan', 'secondary', 'submit', false ); ?>
+			</form>
+		<?php endif; ?>
 		<?php
 	}
 
